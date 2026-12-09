@@ -1624,6 +1624,13 @@ fn emit_host_persistence_denies(
             sbpl!(sb, "(deny file-write-unlink (literal \"{p}\"))");
         }
     }
+    // And the directories between that root and a nested entry (omp's
+    // `cache/touch-hook`): without this, `mv cache cache.old` moves the
+    // denied tree aside. See `Agent::host_persistence_pin_dirs`.
+    for dir in agent.host_persistence_pin_dirs(agent_dirs) {
+        let p = dir.display();
+        sbpl!(sb, "(deny file-write-unlink (literal \"{p}\"))");
+    }
     if wrote_header {
         sbpl!(sb);
     }
@@ -6509,7 +6516,8 @@ mod tests {
 
     /// The four `(rel, is_tree)` groups H-11 protects: OpenCode's plugin/tool
     /// subdirs (subtrees) and root configs (files), Claude's hook carriers and
-    /// skills-dir plugin manifest, Pi's extension dir and settings file. Kept as
+    /// skills-dir plugin manifest, Pi's extension dir and settings file, and
+    /// oh-my-pi's whole project dir. Kept as
     /// one list so a table addition shows up as a diff on this test too.
     const H11_PATHS: &[(&str, bool)] = &[
         (".opencode/plugins", true),
@@ -6524,6 +6532,7 @@ mod tests {
         (".mcp.json", false),
         (".pi/extensions", true),
         (".pi/settings.json", false),
+        (".omp", true),
     ];
 
     /// H-11: every path a supported agent auto-executes from the project

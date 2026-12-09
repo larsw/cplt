@@ -278,7 +278,7 @@ inject_github_token = true
 # ─── Sandbox behavior ───────────────────────────────────────
 [sandbox]
 # Preferred AI coding agent. Auto-detected from PATH if not set.
-# Supported: copilot, opencode, antigravity, pi, claude, goose, dsh, shell
+# Supported: copilot, opencode, antigravity, pi, omp, claude, goose, dsh, shell
 # agent = "copilot"
 #
 # Named policy preset. Sets a baseline for the five sandbox toggles below

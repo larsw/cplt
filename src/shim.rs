@@ -192,15 +192,17 @@ fn is_ours(path: &Path) -> bool {
 
 /// Whether `--version` output is the agent cplt knows by that name.
 ///
-/// Only `goose` and `pi` are checked: `goose` is also pressly/goose, the Go
-/// migration tool, and `pi` is taken by unrelated packages. The shapes were
-/// read from each project's source, not remembered:
+/// Only `goose`, `pi` and `omp` are checked: `goose` is also pressly/goose, the
+/// Go migration tool, and `pi` and `omp` are short names other packages take.
+/// The shapes were read from each project's source, not remembered:
 ///
 /// - Block's goose is a clap `#[command(name = "goose", version, display_name = "")]`,
 ///   printing `goose 1.15.0` or ` 1.15.0`. pressly/goose prints
 ///   `goose version: v3.x` (`cmd/goose/main.go`).
 /// - Pi's release smoke test (`scripts/coding-agent-consumer.mjs`) requires
 ///   `pi --version` to print exactly the package version.
+/// - oh-my-pi prints `omp/<version>` (`packages/utils/src/cli.ts` in
+///   can1357/oh-my-pi 19.4.9; `omp/18.15.0` observed).
 ///
 /// A heuristic, not a guarantee; `shell.skip` is the escape hatch.
 #[must_use]
@@ -212,13 +214,16 @@ pub fn version_matches(agent: Agent, output: &str) -> bool {
         Agent::Pi => {
             starts_digit(t) && !t.contains(char::is_whitespace) && t.split('.').count() >= 3
         }
+        Agent::Omp => t
+            .strip_prefix("omp/")
+            .is_some_and(|v| starts_digit(v) && !v.contains(char::is_whitespace)),
         _ => true,
     }
 }
 
-/// Only `goose` and `pi` share their names with unrelated tools.
+/// Only `goose`, `pi` and `omp` share their names with unrelated tools.
 fn needs_probe(agent: Agent) -> bool {
-    matches!(agent, Agent::Goose | Agent::Pi)
+    matches!(agent, Agent::Goose | Agent::Pi | Agent::Omp)
 }
 
 /// The manifest line that says `bin` failed its version probe: its canonical
@@ -1297,6 +1302,10 @@ echo 'goose version: v3'
         assert!(!version_matches(Agent::Goose, "goose version: v3.26.0\n"));
         assert!(version_matches(Agent::Pi, "0.87.1\n"));
         assert!(!version_matches(Agent::Pi, "pi 3.14\n"));
+        assert!(version_matches(Agent::Omp, "omp/18.15.0\n"));
+        assert!(version_matches(Agent::Omp, "omp/19.4.9"));
+        assert!(!version_matches(Agent::Omp, "omp 1.0\n"));
+        assert!(!version_matches(Agent::Omp, "OpenMP 5.2\n"));
     }
 
     #[test]

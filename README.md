@@ -6,7 +6,7 @@
 ![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
 ![Linux](https://img.shields.io/badge/platform-Linux-lightgrey)
 
-**Kernel-enforced sandbox for AI coding agents.** cplt wraps GitHub Copilot CLI, OpenCode, Antigravity CLI, Pi, Claude Code, goose, DeepSeek Harness, or any shell, so the agent can write code but cannot steal credentials, push to main, merge PRs, or exfiltrate secrets.
+**Kernel-enforced sandbox for AI coding agents.** cplt wraps GitHub Copilot CLI, OpenCode, Antigravity CLI, Pi, oh-my-pi, Claude Code, goose, DeepSeek Harness, or any shell, so the agent can write code but cannot steal credentials, push to main, merge PRs, or exfiltrate secrets.
 
 - **macOS**: Apple Seatbelt/SBPL via `sandbox-exec`
 - **Linux**: Landlock LSM + seccomp-BPF + optional Bubblewrap namespace isolation (kernel 5.13+, full network filtering on 6.7+)
@@ -138,7 +138,7 @@ For the full security model, threat analysis, and test strategy, read [SECURITY.
 | Environment handling | Allowlist plus hardening env injection | More basic pass-through model |
 | Secret file protection | Deny patterns such as `.env*`, `.pem`, `.key` inside the repo | Primarily directory-scoped access |
 | Repo policy | [`.cplt.toml`](docs/configuration.md#per-repo-configuration-cplttoml) with an explicit trust/approval flow | No repo-level policy file |
-| Agent support | Copilot, OpenCode, Antigravity CLI, Pi, Claude Code, goose, DeepSeek Harness, or shell | Codex only |
+| Agent support | Copilot, OpenCode, Antigravity CLI, Pi, oh-my-pi, Claude Code, goose, DeepSeek Harness, or shell | Codex only |
 
 cplt is not stronger everywhere. Codex CLI has Linux namespace isolation today, and it already exposes explicit sandbox modes such as read-only and workspace-write. cplt does not yet have that mode matrix.
 
@@ -177,7 +177,7 @@ Tools such as VS Code agent mode rely mainly on UI permissions. cplt enforces it
 | Network proxy | HTTP CONNECT + domain allow/block | HTTP + SOCKS5 + experimental TLS MITM |
 | SSH git | No key: agent socket denied at kernel on macOS, on Linux `SSH_AUTH_SOCK` is withheld and socket connections are only partly blocked, see [Linux limitations](docs/security.md#linux). The transport is not blocked, `ssh.github.com:443` is reachable | Proxied via SOCKS5 |
 | Package manager scripts | Blocked by default (`npm_config_ignore_scripts`, `pnpm_config_ignore_scripts`, `YARN_IGNORE_SCRIPTS`, `YARN_ENABLE_SCRIPTS`). Yarn 2+ still runs the project's own scripts | Not blocked |
-| Agent support | Copilot, OpenCode, Antigravity, Pi, Claude Code, goose, DSH, Shell | Claude Code |
+| Agent support | Copilot, OpenCode, Antigravity, Pi, oh-my-pi, Claude Code, goose, DSH, Shell | Claude Code |
 | Credential injection | Opt-in placeholder GitHub token, real token restored at the proxy (`proxy.inject_github_token`) | Opt-in masking and injection at the proxy for listed variables, AWS SigV4 re-signing (`credentials.sigv4`) |
 | Config | TOML (global + per-repo) | JSON (`~/.srt-settings.json` or `--settings`) + `--control-fd` live updates |
 | Library API | ❌ Binary only | ✅ Embeddable TypeScript library |
@@ -525,7 +525,7 @@ The install does three things and prints each path it touches:
 
 1. It creates `~/.local/share/cplt/bin` and writes one small script there for each agent it finds installed (`antigravity` and `agy` both get one). Each script runs `cplt --agent <name> -- "$@"`, so the name you type is the agent you get and your arguments pass through untouched.
 2. It puts that directory first on PATH with a marked block (`# >>> cplt >>>` … `# <<< cplt <<<`) in `~/.zshenv`, `~/.zprofile` and `~/.profile`, creating them if missing, and in `~/.bash_profile` and `~/.bash_login` if they exist. It adds one alias line to `~/.zshrc`, to `~/.bashrc` if it exists, and to fish's `conf.d/cplt.fish` if you use fish. An alias line an earlier `cplt --shell-install` wrote is left where it is. Each line is skipped inside a cplt sandbox, so a `zsh -c` the agent runs finds the real agent. Before its first edit to a file that already existed, cplt copies it to `<file>.cplt-backup`. With `ZDOTDIR` set, the install stops and prints the line to add yourself.
-3. From then on, `--shell-setup` and every `cplt` launch add a shim for an agent you installed later. They never remove one, since the PATH they see may be an IDE's or a project's, and never run an agent binary. `cplt doctor` also adds shims (except an unvetted `goose` or `pi`), and `--shell-install --shims` again also removes the shims of agents that are gone. This never touches the network, and it does nothing at all until you have run the install.
+3. From then on, `--shell-setup` and every `cplt` launch add a shim for an agent you installed later. They never remove one, since the PATH they see may be an IDE's or a project's, and never run an agent binary. `cplt doctor` also adds shims (except an unvetted `goose`, `pi` or `omp`), and `--shell-install --shims` again also removes the shims of agents that are gone. This never touches the network, and it does nothing at all until you have run the install.
 
 Nothing changes for anyone who has not run `--shell-install --shims`: no directory, no rc edits, and the sandbox profile stays byte-identical.
 
@@ -533,7 +533,7 @@ Uninstall removes the blocks, the backups, the files and directories the install
 
 What the shims do not cover: an agent started by absolute path (`/opt/homebrew/bin/copilot`), a PATH that `mise activate` or another rc line reordered after the block, `bash -c` without `BASH_ENV`, and an app launched by macOS that never ran a shell. `cplt doctor` warns when something on PATH shadows a shim, and fails when the shim directory is not on PATH at all.
 
-`goose` and `pi` share their names with unrelated tools (pressly/goose is a Go migration tool), so `--shell-install --shims` checks their `--version` output before shimming them, and remembers a binary whose output was not the agent (a timeout or error is not remembered). `cplt doctor` never runs the check: it lists an unvetted binary and tells you to run the install. If it still picks up the wrong binary, leave the agent out: `cplt config set shell.skip goose`.
+`goose`, `pi` and `omp` share their names with unrelated tools (pressly/goose is a Go migration tool), so `--shell-install --shims` checks their `--version` output before shimming them, and remembers a binary whose output was not the agent (a timeout or error is not remembered). `cplt doctor` never runs the check: it lists an unvetted binary and tells you to run the install. If it still picks up the wrong binary, leave the agent out: `cplt config set shell.skip goose`.
 
 ## Usage
 
@@ -541,7 +541,7 @@ What the shims do not cover: an agent started by absolute path (`/opt/homebrew/b
 cplt [OPTIONS] [-- <AGENT_ARGS>...]
 ```
 
-Everything after `--` goes straight to the agent process (copilot, opencode, antigravity, pi, claude, goose, dsh, or shell).
+Everything after `--` goes straight to the agent process (copilot, opencode, antigravity, pi, omp, claude, goose, dsh, or shell).
 
 ### Policy presets
 
@@ -687,17 +687,17 @@ These translate into the agent's own session flags, so you do not need a `--` se
 | `--remote` | Enable remote control, so you can monitor and steer the session from GitHub.com or mobile |
 | `--name SESSION` | Name the session so `--resume=NAME` can find it later |
 
-`--continue` and `--resume` are mapped for OpenCode, Antigravity, and Claude Code too:
+`--continue` and `--resume` are mapped for OpenCode, Antigravity, Claude Code, and oh-my-pi too:
 
-| cplt flag | Copilot | OpenCode | Antigravity (`agy`) | Claude Code |
-| --- | --- | --- | --- | --- |
-| `--continue` | `--continue` | `--continue` | `--continue` | `--continue` |
-| `--resume` | `--resume` | `--continue`¹ | `--continue`¹ | `--resume` |
-| `--resume=ID` | `--resume=ID` | `--session ID` | `--conversation ID` | `--resume ID` |
-| `--remote` | `--remote` | ignored | ignored | ignored |
-| `--name NAME` | `--name NAME` | ignored | ignored | ignored |
+| cplt flag | Copilot | OpenCode | Antigravity (`agy`) | Claude Code | oh-my-pi (`omp`) |
+| --- | --- | --- | --- | --- | --- |
+| `--continue` | `--continue` | `--continue` | `--continue` | `--continue` | `--continue` |
+| `--resume` | `--resume` | `--continue`¹ | `--continue`¹ | `--resume` | `--resume` |
+| `--resume=ID` | `--resume=ID` | `--session ID` | `--conversation ID` | `--resume ID` | `--resume=ID` |
+| `--remote` | `--remote` | ignored | ignored | ignored | ignored |
+| `--name NAME` | `--name NAME` | ignored | ignored | ignored | ignored |
 
-¹ Neither OpenCode nor Antigravity has an interactive session picker, so a bare `--resume` means "continue last session". Claude Code has one, so it maps straight across.
+¹ Neither OpenCode nor Antigravity has an interactive session picker, so a bare `--resume` means "continue last session". Claude Code and oh-my-pi have one, so it maps straight across.
 
 `--remote` is Copilot-only, and `--name` reaches Copilot and goose only. Pi, DSH and shell mode get no translation at all, so all four flags are dropped for them. cplt warns about each flag it drops. Auto-resume is a separate mechanism: when you invoke cplt with no pass-through args and no session flags, it appends `--resume` for you, and that applies to Copilot only.
 
@@ -718,12 +718,13 @@ Pick one with `--agent <name>`, or make it the default with `cplt config set san
 | [OpenCode](https://opencode.ai/) | `opencode` | yes, priority 2 | Copilot subscription via `/connect`, or `--pass-env ANTHROPIC_API_KEY`; v2: own sandboxed service per session, needs Bubblewrap on Linux ([#710](docs/known-impacts.md#opencode-v2)) |
 | [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli) | `antigravity`, aliases `agy` and `agi` | yes, priority 3 | Google OAuth in the browser |
 | [Pi](https://github.com/earendil-works/pi) | `pi` | no | `--pass-env ANTHROPIC_API_KEY` and friends |
+| [oh-my-pi](https://github.com/can1357/oh-my-pi) | `omp`, alias `oh-my-pi` | no | `--pass-env <PROVIDER_API_KEY>`, or a provider in `~/.omp/agent/models.yml` |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | `claude`, aliases `cc` and `claude-code` | no | Subscription OAuth in `~/.claude` or the Keychain, `CLAUDE_CODE_OAUTH_TOKEN` (drops the Keychain grant), or `--pass-env ANTHROPIC_API_KEY` |
 | [goose](https://github.com/aaif-goose/goose) | `goose` | no | `--pass-env <PROVIDER_API_KEY>`, or the macOS Keychain or `secrets.yaml` |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | `dsh`, aliases `deepseek` and `deepseek-harness` | no | `--pass-env DEEPSEEK_API_KEY`, or `$DSH_HOME/.env` (`~/.dsh/.env`) |
 | Your shell | `shell` | no | none |
 
-- **Pi, Claude Code, goose, and DeepSeek Harness are never auto-detected.** `pi` and `dsh` are generic binary names that could collide with something else on your machine, and Claude Code has to be chosen on purpose.
+- **Pi, oh-my-pi, Claude Code, goose, and DeepSeek Harness are never auto-detected.** `pi`, `omp` and `dsh` are generic binary names that could collide with something else on your machine, and Claude Code has to be chosen on purpose.
 - **Third-party API keys are opt-in.** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` and the Bedrock/Vertex routing vars (`CLAUDE_CODE_USE_BEDROCK`, `AWS_BEARER_TOKEN_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `ANTHROPIC_VERTEX_PROJECT_ID`, `GOOGLE_CLOUD_PROJECT`) never pass through unless you name them with `--pass-env`.
 - **Subscription auth needs no env var.** OpenCode's `/connect` device flow stores its token in `~/.local/share/opencode/auth.json`, and Claude Code's OAuth token lives in `~/.claude` (`.credentials.json` on Linux) or the macOS Keychain. Both are reachable inside the sandbox, so cplt does not nag about a missing API key for either.
 - **OAuth browser flows need `--allow-browser`** when a sign-in prompt appears. That covers Antigravity; every other agent here uses a device flow that prints a code and a URL and needs no browser. The flag lets the agent launch any application outside the sandbox and cannot be narrowed to URLs, so turn it on for the sign-in and off again — see the [flag table](#sandbox-toggles) and [docs/security.md](docs/security.md#--allow-browser-is-a-sandbox-escape-and-cannot-be-scoped).
@@ -783,6 +784,37 @@ cplt config set sandbox.agent dsh
 - **Host-persistence guard**: `$DSH_HOME/cordis.patch.yml`, the home-level overlay the Loader reads at boot, is write-denied. `$DSH_HOME/profiles/` stays writable because DSH rewrites each profile's `cordis.yml` include-root on every boot, so a per-profile `cordis.patch.yml` and installed plugins are a documented residual — do profile and `dsh plugin` edits outside cplt, and always launch `dsh` through cplt so anything planted still runs sandboxed
 - **Default domains**: `deepseek.com` only. The shipped `dsh-llm-deepseek` adapter defaults to `https://api.deepseek.com`. Point `DEEPSEEK_BASE_URL` at a gateway and you have to add that gateway's domain via `allowed_domains`
 - **Auth**: pass the key with `--pass-env DEEPSEEK_API_KEY`, or keep it in `$DSH_HOME/.env`. A key saved through DSH's own models UI lands in `$DSH_HOME/.credentials.yaml`, inside the same writable root. The macOS Keychain is denied, so `git push` over HTTPS needs `gh`'s token in `hosts.yml` or `--pass-env GH_TOKEN`
+
+### oh-my-pi support
+
+cplt can sandbox [oh-my-pi](https://github.com/can1357/oh-my-pi) (binary `omp`), a fork of Pi with its own daemon, plugins, LSP and MCP support. Verified against omp 19.4.9 on Linux; cplt refuses omp older than 19.0.0 (see below).
+
+```bash
+# Run oh-my-pi (must be explicit — not auto-detected)
+cplt --agent omp
+
+# omp is provider-agnostic — pass your provider's API key
+cplt --agent omp --pass-env ANTHROPIC_API_KEY
+
+# Or use a provider declared in ~/.omp/agent/models.yml, e.g. an
+# OpenAI-compatible server on localhost:4141
+cplt --agent omp --allow-localhost 4141 -- --model my-provider/gpt-4.1
+
+# Set oh-my-pi as your default agent
+cplt config set sandbox.agent omp
+```
+
+**Security notes for oh-my-pi:**
+- **Not auto-detected**: select it with `--agent omp` (alias `oh-my-pi`) or set `sandbox.agent = "omp"`. `omp` is a short, generic command name, so the PATH shim checks that `omp --version` prints `omp/<version>` before shimming it
+- **omp's daemon stays inside the sandbox**: omp runs one daemon per user in `~/.omp/run/daemon/` that starts MCP servers, LSP servers and background jobs for any client holding its token. cplt grants no access to `~/.omp/run/daemon/` at all, so a sandboxed omp cannot read the token of a daemon you started outside cplt, and cplt sets `OMP_DAEMON_DIR` to the session's scratch directory so the sandboxed omp starts its own daemon there, under the same sandbox. That daemon exits a few seconds after the session ends
+- **omp 19.0.0 or newer**: before 19.0, omp ran a daemon per project in `~/.omp/run/daemons/`, shared with every omp you run in that project outside cplt. cplt cannot grant that safely, so it refuses an older bun or npm install at launch and says how to upgrade
+- **Project `.omp/` is read-only**: omp loads `<project>/.omp/` (extensions, hooks, tools, commands, Python modules, plugins, settings, MCP, LSP and SSH config) at startup with no trust prompt, so the whole directory is write-denied inside every writable root. Author omp project config outside cplt. omp's opt-in plan autosave writes there too; point `plan.autosaveDir` elsewhere if you use it
+- **Host-persistence guard**: in the writable `~/.omp/agent`, everything a later omp run executes is write-denied: `extensions/`, `hooks/`, `tools/`, `commands/`, `skills/`, `config.yml`, `settings.json`, `mcp.json`, the `lsp.*` and `dap.*` files, `ssh.json`, `models.yml` (an `apiKey` starting with `!` is a shell command), `.env`, `plugin-overrides.json`, `approval-cache.db`, and `cache/touch-hook/` (scripts omp injects into every bash child). Settings changes made inside the sandbox do not persist; change them outside cplt
+- **Grants**: `~/.omp/agent`, `~/.omp/logs` and `~/.omp/run/session-owners` are writable; `~/.omp/natives` (the compiled binary's extracted native addon) is read and map-exec only. Nothing else under `~/.omp` is reachable, so plugin installs, `omp update`, stats, and the browser tool's runtime dirs have to happen outside cplt
+- **Auth**: pass a provider key with `--pass-env`, or declare a provider in `models.yml`. omp encrypts logins made with `/login` under a key in the OS credential store, which the sandbox does not reach, so a login made outside cplt is not usable inside it
+- **Default domains**: `catalog.stencil.so` (omp's model catalog) plus the package-registry base for its update check. Add your provider's domain via `allowed_domains` before enabling `--default-allowlist`
+- **Install it read-only**: `bun install -g` puts omp under `~/.bun/install`, which the sandbox makes writable, and cplt warns about that at every launch. `npm i -g` under a Node version manager, or another read-only prefix, avoids it
+- `--continue` and `--resume[=ID]` map straight across, repository dirs become `--add-dir`, and `--remote` and `--name` are ignored
 
 ### Shell mode
 
@@ -1040,7 +1072,7 @@ cplt config set proxy.allowed_domains "~/.config/cplt/allowed-domains.txt"
 cplt config set proxy.log_file "~/.config/cplt/proxy.log"
 ```
 
-An allowlist always includes the agent's own hosts, but not package registries; add `cplt config set proxy.default_allowlist true` for those. Goose and Pi have no built-in hosts, and OpenCode's are `opencode.ai` and `models.dev`, plus the GitHub Copilot hosts when OpenCode's `auth.json` has a (non-Enterprise) `github-copilot` entry. With those agents, any other model provider's hosts must be in your allowlist ([docs/proxy.md](docs/proxy.md#allowlist)).
+An allowlist always includes the agent's own hosts, but not package registries; add `cplt config set proxy.default_allowlist true` for those. Goose and Pi have no built-in hosts, oh-my-pi's is `catalog.stencil.so`, and OpenCode's are `opencode.ai` and `models.dev`, plus the GitHub Copilot hosts when OpenCode's `auth.json` has a (non-Enterprise) `github-copilot` entry. With those agents, any other model provider's hosts must be in your allowlist ([docs/proxy.md](docs/proxy.md#allowlist)).
 
 Proxy-forced mode is opt-in. It restricts kernel egress to the proxy port so a socket opened directly, or an `env -u HTTPS_PROXY`, cannot slip past. On macOS the kernel pins connections to `localhost:<proxy_port>`; name lookups through the system resolver still work (see SECURITY.md, Honest gaps). On Linux it blocks direct TCP `:443`, and a seccomp rule permits only `SOCK_STREAM` with protocol 0 or `IPPROTO_TCP` for `AF_INET`/`AF_INET6`, so UDP, raw, SCTP and DCCP are closed too — at the cost of anything that opens such a socket, not only code that sends UDP. What remains is a port-based residual, `evil.com:<proxy_port>`, until [#114](https://github.com/navikt/cplt/issues/114).
 

@@ -1,8 +1,9 @@
 //! Agent abstraction for different AI coding tools.
 //!
 //! cplt can sandbox multiple AI coding agents — currently GitHub Copilot CLI,
-//! OpenCode, Antigravity, Pi, Claude Code, Goose, DSH, and a plain shell. Each agent has
-//! different binary names, config directories, and runtime requirements, but
+//! OpenCode, Antigravity, Pi, oh-my-pi, Claude Code, Goose, DSH, and a plain
+//! shell. Each agent has different binary names, config directories, and
+//! runtime requirements, but
 //! shares the same core sandbox infrastructure.
 
 use crate::ui;
@@ -220,6 +221,73 @@ const OPENCODE_DOMAINS: &[&str] = &["opencode.ai", "models.dev"];
 ///
 /// BARE domain — see `COPILOT_INFRA_DOMAINS` for the no-glob convention.
 const DEEPSEEK_DOMAINS: &[&str] = &["deepseek.com"];
+
+/// oh-my-pi (`omp`) infrastructure. omp is provider-agnostic, so the model
+/// provider belongs in the user's `allowed_domains`, as for goose and Pi. What
+/// it does reach on its own at startup is its model catalog,
+/// `catalog.stencil.so/models.json.zstd` (`packages/catalog/src/provider-models/
+/// openai-compat.ts` in can1357/oh-my-pi 19.4.9), fetched during the background
+/// registry refresh. The update check goes to the npm registry for bun/npm
+/// installs, which the shared package-registry base already covers.
+///
+/// BARE domain — see `COPILOT_INFRA_DOMAINS` for the no-glob convention.
+const OMP_DOMAINS: &[&str] = &["catalog.stencil.so"];
+
+/// Lowest oh-my-pi major version cplt launches. 19.0.0 "Consolidated shared
+/// background processes under one per-user daemon" (can1357/oh-my-pi
+/// `packages/coding-agent/CHANGELOG.md`), the layout `Agent::config_dirs` and
+/// `build_sandbox_env` are written against: one daemon dir that
+/// `OMP_DAEMON_DIR` moves into the session scratch dir.
+pub const OMP_MIN_MAJOR: u64 = 19;
+
+/// The version in the `package.json` of a bun or npm oh-my-pi install, whose
+/// `omp` resolves to `<package>/dist/cli.js`. `None` for anything else — the
+/// compiled standalone binary, a source checkout, a file that is not omp's
+/// manifest — so the caller only acts on a version it actually read.
+///
+/// The manifest sits in the global module tree, which the sandbox may make
+/// writable (`~/.bun/install`), so it is read with `read_untrusted`: no symlink,
+/// no FIFO, size-capped.
+pub(crate) fn omp_package_version(bin: &Path) -> Option<String> {
+    let canon = std::fs::canonicalize(bin).ok()?;
+    let dist = canon.parent()?;
+    if dist.file_name()? != "dist" {
+        return None;
+    }
+    let manifest = dist.parent()?.join("package.json");
+    let text = crate::untrusted::read_untrusted(&manifest, 256 * 1024).ok()??;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if json.get("name")?.as_str()? != "@oh-my-pi/pi-coding-agent" {
+        return None;
+    }
+    json.get("version")?.as_str().map(str::to_owned)
+}
+
+/// Why this oh-my-pi cannot run under cplt, or `None` when it can (or its
+/// version could not be read, see [`omp_package_version`]).
+///
+/// Before 19.0 omp kept a daemon per project in `~/.omp/run/daemons/<hash>/`,
+/// created unconditionally by every client with no override. Granting it would
+/// let the sandboxed omp join a daemon started by an omp running outside cplt
+/// in the same project — a daemon that spawns whatever its clients ask — so it
+/// is not granted, and the old client dies on that `mkdir` with an `EROFS`
+/// stack trace that says nothing about why. Refusing here says why.
+pub fn omp_version_refusal(bin: &Path) -> Option<String> {
+    let version = omp_package_version(bin)?;
+    let major: u64 = version.split('.').next()?.parse().ok()?;
+    (major < OMP_MIN_MAJOR).then(|| {
+        format!(
+            "oh-my-pi {version} is too old for cplt, which needs {OMP_MIN_MAJOR}.0.0 or newer.\n  \
+             Before {OMP_MIN_MAJOR}.0, omp ran one daemon per project under \
+             ~/.omp/run/daemons/, shared by every omp in that project, and that daemon runs \
+             whatever command a client asks for. A sandboxed omp sharing it with an omp \
+             running outside cplt would escape the sandbox, so cplt does not grant that \
+             directory and this omp cannot start.\n  \
+             Upgrade: bun install -g @oh-my-pi/pi-coding-agent@latest \
+             (or npm i -g @oh-my-pi/pi-coding-agent@latest)"
+        )
+    })
+}
 
 /// #710: does this resolved `opencode` binary belong to OpenCode v2?
 ///
@@ -1455,6 +1523,8 @@ pub enum Agent {
     Antigravity,
     /// Pi coding agent (https://github.com/earendil-works/pi).
     Pi,
+    /// oh-my-pi (`omp`), a fork of Pi (https://github.com/can1357/oh-my-pi).
+    Omp,
     /// Claude Code (Anthropic's `claude` CLI).
     Claude,
     /// goose — open-source AI agent (github.com/aaif-goose/goose).
@@ -1472,6 +1542,7 @@ impl Agent {
         Agent::OpenCode,
         Agent::Antigravity,
         Agent::Pi,
+        Agent::Omp,
         Agent::Claude,
         Agent::Goose,
         Agent::Dsh,
@@ -1485,6 +1556,7 @@ impl Agent {
             Agent::OpenCode => "opencode",
             Agent::Antigravity => "antigravity",
             Agent::Pi => "pi",
+            Agent::Omp => "omp",
             Agent::Claude => "claude",
             Agent::Goose => "goose",
             Agent::Dsh => "dsh",
@@ -1503,6 +1575,7 @@ impl Agent {
             Agent::Copilot => &["copilot"],
             Agent::OpenCode => &["opencode"],
             Agent::Pi => &["pi"],
+            Agent::Omp => &["omp"],
             Agent::Claude => &["claude"],
             Agent::Goose => &["goose"],
             // `dsh` only. `deepseek` and `deepseek-harness` are cplt's own
@@ -1520,6 +1593,7 @@ impl Agent {
             Agent::OpenCode => "OpenCode",
             Agent::Antigravity => "Antigravity",
             Agent::Pi => "Pi",
+            Agent::Omp => "oh-my-pi",
             Agent::Claude => "Claude Code",
             Agent::Goose => "goose",
             Agent::Dsh => "DeepSeek Harness",
@@ -1542,6 +1616,7 @@ impl Agent {
             Agent::OpenCode
             | Agent::Antigravity
             | Agent::Pi
+            | Agent::Omp
             | Agent::Claude
             | Agent::Goose
             | Agent::Dsh
@@ -1637,6 +1712,28 @@ impl Agent {
                 }
                 // --remote and --name have no claude equivalent; dropped.
             }
+            Agent::Omp => {
+                // omp (`omp --help`, 18.15.0; `cli/flag-tables.ts` in
+                // can1357/oh-my-pi 19.4.9): `-c/--continue` continues the
+                // previous session; `--resume[=ID]` resumes by id prefix or
+                // path, and a bare `--resume` opens the picker. `--resume` is an
+                // optional-value flag that consumes the next token unless it
+                // starts with `-`, so an id is always emitted in the `=` form —
+                // the bare form is only emitted without one, and then a
+                // positional prompt after it would be read as an id, which is
+                // the same shape Claude Code has.
+                if continue_session {
+                    args.push("--continue".to_string());
+                }
+                if let Some(session) = resume {
+                    if session.is_empty() {
+                        args.push("--resume".to_string());
+                    } else {
+                        args.push(format!("--resume={session}"));
+                    }
+                }
+                // --remote and --name have no omp equivalent; dropped.
+            }
             Agent::Goose => {
                 // Verified against goose 1.48.0 (`goose --help`, `goose session
                 // --help`): the session flags live on the `session` SUBCOMMAND,
@@ -1691,7 +1788,7 @@ impl Agent {
         let mut dropped = Vec::new();
         match self {
             Agent::Copilot => {}
-            Agent::OpenCode | Agent::Antigravity | Agent::Claude => {
+            Agent::OpenCode | Agent::Antigravity | Agent::Claude | Agent::Omp => {
                 if remote {
                     dropped.push("--remote");
                 }
@@ -1741,7 +1838,9 @@ impl Agent {
     /// granted read/write/exec and guard scope to.
     pub fn repo_dir_args(&self, repo_dirs: &[PathBuf]) -> Vec<String> {
         match self {
-            Agent::Copilot | Agent::Claude => {
+            // omp's `--add-dir` takes one value and repeats (`omp --help`), so
+            // it is not variadic the way Claude Code's is and needs no `--`.
+            Agent::Copilot | Agent::Claude | Agent::Omp => {
                 let mut args = Vec::with_capacity(repo_dirs.len() * 2);
                 for dir in repo_dirs {
                     args.push("--add-dir".to_string());
@@ -2181,6 +2280,73 @@ impl Agent {
             // always launch dsh through cplt so any planted code still runs
             // sandboxed. See docs/known-impacts.md.
             Agent::Dsh => &["cordis.patch.yml"],
+            // omp has no trust gate anywhere (README "Opening a repository
+            // loads its project inputs by design"; the extension API's
+            // `isProjectTrusted()` returns true), so every entry here is code
+            // or a command the NEXT host `omp` runs with no prompt. Read off
+            // can1357/oh-my-pi 19.4.9:
+            //
+            // - Auto-loaded code: `extensions/` (`*.ts`/`*.js`, `*/index.*`),
+            //   `hooks/pre|post/`, `tools/`, `commands/<name>/index.*`
+            //   (`discovery/builtin.ts`, `custom-commands/loader.ts`).
+            // - Settings that name code: `config.yml` (`extensions:`, overlays)
+            //   and the legacy `settings.json` (`extensions`).
+            // - Configs that spawn host processes: `mcp.json`/`.mcp.json` (MCP
+            //   servers), the `lsp.*`/`dap.*` family in all six spellings
+            //   (`utils/config-file-sources.ts`; `lsp.enabled` is on by
+            //   default), `ssh.json`.
+            // - `models.yml`/`models.yaml`/`models.json`: an `apiKey` or header
+            //   value starting with `!` is a shell command (docs/models.md).
+            // - `.env`: loaded into the whole process env at startup, so it can
+            //   redirect a provider base URL, and with it the user's API key.
+            // - `plugin-overrides.json`, and `approval-cache.db` — the saved
+            //   `always-ask-cached` approvals that skip prompts in later host
+            //   sessions, the same class as Copilot's `permissions-config.json`.
+            // - `skills/`: Pi's entry, for Pi's reason (a skill names a script).
+            // - `cache/touch-hook`: omp stages `_omp_preload.cjs` and
+            //   `sitecustomize.py` there and injects them into bash children via
+            //   `NODE_OPTIONS`/`BUN_OPTIONS`/`PYTHONPATH`, and it keeps any file
+            //   already present without checking its content
+            //   (`eval/touch-hook/stage.ts`). A planted preload runs in every
+            //   host bash child.
+            //
+            // Cost: `/mcp add`, `/ssh add`, plugin and extension installs, every
+            // setting that persists to `config.yml`, and possibly — on macOS,
+            // where the touch hook is the normal path and a staging error is not
+            // caught — omp's bash tool until omp has staged its hook once
+            // outside cplt for the installed version. Read from source, not
+            // yet verified on a Mac. See docs/known-impacts.md.
+            Agent::Omp => &[
+                "extensions",
+                "hooks",
+                "tools",
+                "commands",
+                "skills",
+                "config.yml",
+                "settings.json",
+                "mcp.json",
+                ".mcp.json",
+                "lsp.json",
+                ".lsp.json",
+                "lsp.yaml",
+                ".lsp.yaml",
+                "lsp.yml",
+                ".lsp.yml",
+                "dap.json",
+                ".dap.json",
+                "dap.yaml",
+                ".dap.yaml",
+                "dap.yml",
+                ".dap.yml",
+                "ssh.json",
+                "models.yml",
+                "models.yaml",
+                "models.json",
+                ".env",
+                "plugin-overrides.json",
+                "approval-cache.db",
+                "cache/touch-hook",
+            ],
             Agent::Goose | Agent::OpenCode => &[],
         }
     }
@@ -2245,6 +2411,35 @@ impl Agent {
             .collect()
     }
 
+    /// The directories strictly between a writable agent root and a NESTED
+    /// [`Agent::host_persistence_denies`] entry — `~/.omp/agent/cache` for
+    /// omp's `cache/touch-hook`.
+    ///
+    /// A deny names a path, and a path rule only holds while the path keeps
+    /// denoting the directory it protects (GHSA-39xf-9j26-f82m,
+    /// GHSA-7mcc-xg5v-hv8v). With only the leaf denied, `mv cache cache.old`
+    /// moves the protected tree aside and a fresh `cache/touch-hook` is
+    /// writable. Both backends pin these names: macOS with `file-write-unlink`,
+    /// Linux by self-binding each one so it becomes a mountpoint (`EBUSY` on
+    /// rename/rmdir). The directories stay writable; only their names are
+    /// fixed. Empty for every agent whose entries are all top-level names.
+    pub fn host_persistence_pin_dirs(&self, dirs: &[AgentDir]) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self
+            .host_persistence_roots(dirs)
+            .filter(|d| d.write && !d.is_file)
+            .flat_map(|d| {
+                self.host_persistence_denies()
+                    .iter()
+                    .flat_map(|sub| sub.match_indices('/').map(|(i, _)| &sub[..i]))
+                    .map(|anc| d.path.join(anc))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The agent's built-in default domain allowlist — the set of domains the
     /// agent legitimately needs to reach.
     ///
@@ -2292,6 +2487,7 @@ impl Agent {
             Agent::Claude => &[ANTHROPIC_DOMAINS],
             Agent::OpenCode => &[OPENCODE_DOMAINS],
             Agent::Dsh => &[DEEPSEEK_DOMAINS],
+            Agent::Omp => &[OMP_DOMAINS],
             // goose gets the package-registry base and NOTHING else. This is
             // an observed result, not an omission: `cplt --agent goose
             // --observe-domains -- run -t "…"` with goose 1.48.0 on 2026-09-03
@@ -2783,6 +2979,73 @@ impl Agent {
                     },
                 ]
             }
+            Agent::Omp => {
+                // omp keeps everything under `~/.omp` (can1357/oh-my-pi 19.4.9,
+                // `packages/utils/src/dirs.ts`). `PI_CODING_AGENT_DIR`,
+                // `PI_CONFIG_DIR` and `OMP_PROFILE` relocate it, and none of them
+                // is in the env allowlist, so inside the sandbox omp always uses
+                // the default layout granted here.
+                //
+                // `~/.omp` itself is NOT granted, not even read-only, and that is
+                // the point of this arm. `~/.omp/run/daemon/` holds the socket
+                // and the 0600 `token` of omp's per-user daemon, whose protocol
+                // `open`s an arbitrary `{application, args, env, cwd}` for any
+                // client that presents the token (`daemon/protocol.ts`). A
+                // sandboxed omp that could read the token of a daemon started on
+                // the host would have it run commands outside the sandbox.
+                // `~/.omp/run/daemons/<hash>/` holds broker tokens for the same
+                // reason. So the grants below are named subdirectories only, and
+                // `build_sandbox_env` points `OMP_DAEMON_DIR` at the session
+                // scratch dir so the sandboxed omp starts its own daemon there,
+                // under the same sandbox, instead of looking for the host's.
+                //
+                // - `agent/`: sessions, history and transcript SQLite databases,
+                //   `agent.db` (credentials and usage), memories, caches. Granted
+                //   writable as a tree because omp's SQLite files sit at its top
+                //   level and need `-wal`/`-shm`/`-journal` siblings created
+                //   next to them, which a read-only root with `write_files`
+                //   cannot express. Everything in it that a later host `omp`
+                //   executes is a `host_persistence_denies` entry instead.
+                // - `logs/`: `omp.<day>.<pid>.log`, written on every start.
+                // - `run/session-owners/`: the lease every omp process takes to
+                //   open a session.
+                // - `natives/`: the compiled binary's extracted `pi_natives`
+                //   addon, which omp reuses if a file of the right size is
+                //   present. Read and map-exec only, so a planted addon cannot
+                //   be left for the next host run. A bun or npm install loads the
+                //   addon from `node_modules` and never touches it.
+                //
+                // Cost: omp cannot write anything else under `~/.omp` — stats,
+                // plugin installs, the browser tool's runtime dirs, `omp update`,
+                // and the compiled binary's first-run addon extraction happen
+                // outside cplt. See docs/known-impacts.md.
+                let root = home.join(".omp");
+                let writable = |path: PathBuf| AgentDir {
+                    is_file: false,
+                    path,
+                    write: true,
+                    map_exec: false,
+                    process_exec: false,
+                    write_files: vec![],
+                    create_dirs: vec![],
+                    via: vec![],
+                };
+                vec![
+                    writable(root.join("agent")),
+                    writable(root.join("logs")),
+                    writable(root.join("run/session-owners")),
+                    AgentDir {
+                        is_file: false,
+                        path: root.join("natives"),
+                        write: false,
+                        map_exec: true,
+                        process_exec: false,
+                        write_files: vec![],
+                        create_dirs: vec![],
+                        via: vec![],
+                    },
+                ]
+            }
             Agent::Claude => {
                 // CLAUDE_CONFIG_DIR relocates BOTH the data dir and .claude.json
                 // under a single root, so granting that subtree covers everything.
@@ -2981,6 +3244,13 @@ impl Agent {
             // `configure` stores the provider key in the OS keyring; there is
             // no goose account to log into.
             Agent::Pi | Agent::Goose => false,
+            // omp has `/login` subscription flows, but it seals stored logins
+            // with a master key in the OS vault (`Bun.secrets`, service
+            // `sh.omp.agent`), which the sandbox does not grant, so a login
+            // made outside cplt cannot be opened inside it. Inside cplt a
+            // provider API key or a `models.yml` provider is the working route,
+            // so the API-key hint must keep firing.
+            Agent::Omp => false,
             // DeepSeek API key from the environment or `$DSH_HOME/.env`.
             Agent::Dsh => false,
             // Not an AI agent: no auth of its own.
@@ -3004,7 +3274,7 @@ impl Agent {
             // Device flow: a code and a URL, no browser required from here.
             Agent::Copilot | Agent::OpenCode | Agent::Claude => false,
             // Not OAuth-first at all.
-            Agent::Dsh | Agent::Pi | Agent::Goose | Agent::Shell => false,
+            Agent::Dsh | Agent::Pi | Agent::Omp | Agent::Goose | Agent::Shell => false,
         }
     }
 
@@ -3136,6 +3406,27 @@ impl Agent {
                 "FIREWORKS_API_KEY",
                 "HF_TOKEN",
                 "CLOUDFLARE_API_KEY",
+                "OPENCODE_API_KEY",
+            ],
+            // omp reads one key per provider rule; the full list is
+            // docs/environment-variables.md in can1357/oh-my-pi. This is the
+            // common subset, every name confirmed in that list (19.4.9).
+            Agent::Omp => &[
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_OAUTH_TOKEN",
+                "OPENAI_API_KEY",
+                "GEMINI_API_KEY",
+                "COPILOT_GITHUB_TOKEN",
+                "XAI_API_KEY",
+                "MISTRAL_API_KEY",
+                "DEEPSEEK_API_KEY",
+                "GROQ_API_KEY",
+                "CEREBRAS_API_KEY",
+                "NVIDIA_API_KEY",
+                "OPENROUTER_API_KEY",
+                "TOGETHER_API_KEY",
+                "FIREWORKS_API_KEY",
+                "HF_TOKEN",
                 "OPENCODE_API_KEY",
             ],
             // Claude Code authenticates via the OAuth token in ~/.claude
@@ -3326,6 +3617,10 @@ impl Agent {
                 "Install Antigravity CLI: see https://antigravity.google/docs/cli-getting-started"
             }
             Agent::Pi => "Install Pi: npm i -g @earendil-works/pi-coding-agent",
+            Agent::Omp => {
+                "Install oh-my-pi: bun install -g @oh-my-pi/pi-coding-agent \
+                 (or npm i -g), and make sure `omp` and `bun` are in PATH"
+            }
             Agent::Goose => {
                 "Install goose: brew install block-goose-cli, or see \
                  https://goose-docs.ai/docs/getting-started/installation"
@@ -3454,12 +3749,13 @@ impl FromStr for Agent {
             ),
             "antigravity" | "agy" | "agi" => Ok(Agent::Antigravity),
             "pi" => Ok(Agent::Pi),
+            "omp" | "oh-my-pi" => Ok(Agent::Omp),
             "claude" | "cc" | "claude-code" => Ok(Agent::Claude),
             "goose" => Ok(Agent::Goose),
             "dsh" | "deepseek" | "deepseek-harness" => Ok(Agent::Dsh),
             "shell" | "sh" | "bash" | "zsh" => Ok(Agent::Shell),
             _ => Err(format!(
-                "Unknown agent '{s}'. Supported: copilot, opencode, antigravity, pi, claude, goose, dsh, shell"
+                "Unknown agent '{s}'. Supported: copilot, opencode, antigravity, pi, omp, claude, goose, dsh, shell"
             )),
         }
     }
@@ -3566,15 +3862,37 @@ pub const COPILOT_PERSISTENCE_OPT_OUT: &[&str] = &["permissions-config.json"];
 /// empty read-only mount on Linux when it is missing. A name is not enough to
 /// tell: fish's `conf.d` is a directory.
 pub const HOST_PERSISTENCE_FILES: &[&str] = &[
+    ".dap.json",
+    ".dap.yaml",
+    ".dap.yml",
+    ".env",
+    ".lsp.json",
+    ".lsp.yaml",
+    ".lsp.yml",
+    ".mcp.json",
     ".nav-pilot-state.json",
+    "approval-cache.db",
     "config.fish",
+    "config.yml",
     "cordis.patch.yml",
+    "dap.json",
+    "dap.yaml",
+    "dap.yml",
     "hooks.json",
     "lsp-config.json",
+    "lsp.json",
+    "lsp.yaml",
+    "lsp.yml",
     "mcp-config.json",
+    "mcp.json",
     "mcp_config.json",
+    "models.json",
+    "models.yaml",
+    "models.yml",
     "permissions-config.json",
+    "plugin-overrides.json",
     "settings.json",
+    "ssh.json",
     "statusline.sh",
     "trust.json",
 ];
@@ -4859,6 +5177,7 @@ mod tests {
                 | Agent::OpenCode
                 | Agent::Antigravity
                 | Agent::Pi
+                | Agent::Omp
                 | Agent::Claude
                 | Agent::Goose
                 | Agent::Dsh
@@ -5256,14 +5575,15 @@ mod tests {
                 Agent::Goose => 5,
                 Agent::Dsh => 6,
                 Agent::Shell => 7,
+                Agent::Omp => 8,
             }
         }
-        assert_eq!(Agent::ALL.len(), 8, "add the new variant to Agent::ALL");
+        assert_eq!(Agent::ALL.len(), 9, "add the new variant to Agent::ALL");
         let mut seen: Vec<u8> = Agent::ALL.iter().copied().map(tag).collect();
         seen.sort_unstable();
         assert_eq!(
             seen,
-            (0..8).collect::<Vec<u8>>(),
+            (0..9).collect::<Vec<u8>>(),
             "Agent::ALL has a gap or a duplicate"
         );
     }
@@ -5342,6 +5662,8 @@ mod tests {
         const DIRS: &[&str] = &[
             "agents",
             "bin",
+            "cache/touch-hook",
+            "commands",
             "completions",
             "conf.d",
             "extensions",
@@ -5354,6 +5676,7 @@ mod tests {
             "pkg",
             "plugins",
             "skills",
+            "tools",
             "vendor_completions.d",
             "vendor_conf.d",
             "vendor_functions.d",
@@ -5705,6 +6028,7 @@ mod tests {
                 Agent::Antigravity => true, // Google OAuth + keychain
                 Agent::Claude => true,      // subscription OAuth token
                 Agent::Pi => false,         // provider API keys only
+                Agent::Omp => false,        // vault-sealed logins unreadable inside cplt
                 Agent::Goose => false,      // provider API keys in the keyring
                 Agent::Dsh => false,        // DeepSeek API key from env or ~/.dsh/.env
                 Agent::Shell => false,      // not an AI agent, no auth
@@ -5762,7 +6086,7 @@ mod tests {
                 Agent::Antigravity => &[],
                 Agent::Claude => &["CLAUDE_CODE_OAUTH_TOKEN"],
                 // Agents that never wanted the grant have nothing to trade.
-                Agent::OpenCode | Agent::Pi | Agent::Dsh | Agent::Shell => &[],
+                Agent::OpenCode | Agent::Pi | Agent::Omp | Agent::Dsh | Agent::Shell => &[],
             }
         }
         for &agent in Agent::ALL {
@@ -6083,6 +6407,199 @@ mod tests {
         assert!(err.contains("pi"), "error should mention pi: {err}");
         assert!(err.contains("claude"), "error should mention claude: {err}");
         assert!(err.contains("goose"), "error should mention goose: {err}");
+        assert!(err.contains("omp"), "error should mention omp: {err}");
+    }
+
+    #[test]
+    fn parse_omp_agent() {
+        for name in ["omp", "OMP", "oh-my-pi"] {
+            assert_eq!(Agent::from_str(name).unwrap(), Agent::Omp, "{name}");
+        }
+        assert_eq!(Agent::Omp.binary_name(), "omp");
+        assert_eq!(Agent::Omp.binary_names(), &["omp"]);
+        assert_eq!(format!("{}", Agent::Omp), "oh-my-pi");
+        assert!(Agent::Omp.extra_args().is_empty());
+        assert!(!Agent::Omp.needs_keychain());
+        assert!(!Agent::Omp.needs_sea_extraction());
+        assert!(!Agent::Omp.oauth_first());
+    }
+
+    /// omp's `--resume` takes an optional value and consumes the next token
+    /// unless it starts with `-`, so an id must be glued on with `=`.
+    #[test]
+    fn omp_session_args() {
+        assert_eq!(
+            Agent::Omp.session_args(None, true, None, false),
+            vec!["--continue"]
+        );
+        assert_eq!(
+            Agent::Omp.session_args(Some(""), false, None, false),
+            vec!["--resume"]
+        );
+        assert_eq!(
+            Agent::Omp.session_args(Some("01a2"), false, None, false),
+            vec!["--resume=01a2"]
+        );
+        assert!(
+            Agent::Omp
+                .session_args(None, false, Some("n"), true)
+                .is_empty()
+        );
+        assert_eq!(
+            Agent::Omp.dropped_session_flags(None, false, Some("n"), true),
+            vec!["--remote", "--name"]
+        );
+        assert_eq!(
+            Agent::Omp.repo_dir_args(&[PathBuf::from("/r/a"), PathBuf::from("/r/b")]),
+            vec!["--add-dir", "/r/a", "--add-dir", "/r/b"]
+        );
+    }
+
+    /// The property the whole omp grant is shaped around: nothing granted
+    /// covers `~/.omp/run/daemon`, where a host daemon keeps the token that
+    /// lets any client run commands outside the sandbox — not even read-only,
+    /// so no grant may be `~/.omp` itself or any ancestor of the daemon dir.
+    #[test]
+    fn omp_config_dirs_never_cover_the_host_daemon() {
+        let home = Path::new("/home/u");
+        let dirs = Agent::Omp.config_dirs(home);
+        let daemon = home.join(".omp/run/daemon/token");
+        let broker = home.join(".omp/run/daemons/global/broker.token");
+        for d in &dirs {
+            assert!(
+                !daemon.starts_with(&d.path) && !broker.starts_with(&d.path),
+                "{} covers the host daemon's token",
+                d.path.display()
+            );
+        }
+        assert!(
+            dirs.iter().all(|d| d.path != home.join(".omp")),
+            "~/.omp itself must not be granted"
+        );
+        let natives = dirs
+            .iter()
+            .find(|d| d.path == home.join(".omp/natives"))
+            .expect("natives grant");
+        assert!(
+            !natives.write && natives.map_exec && !natives.process_exec,
+            "the natives addon is loaded, never written"
+        );
+        for w in ["agent", "logs", "run/session-owners"] {
+            assert!(
+                dirs.iter()
+                    .any(|d| d.path == home.join(".omp").join(w) && d.write),
+                "{w} must be writable"
+            );
+        }
+    }
+
+    /// Everything a later host `omp` executes from its writable agent dir is
+    /// write-denied, and the nested `cache/touch-hook` entry gets its parent
+    /// pinned, or `mv cache cache.old` walks around the deny.
+    #[test]
+    fn omp_host_persistence_covers_code_and_pins_the_cache_name() {
+        let home = Path::new("/home/u");
+        let dirs = Agent::Omp.config_dirs(home);
+        let paths = Agent::Omp.host_persistence_paths(&dirs);
+        let agent = home.join(".omp/agent");
+        for rel in [
+            "extensions",
+            "hooks",
+            "tools",
+            "commands",
+            "config.yml",
+            "settings.json",
+            "mcp.json",
+            "lsp.json",
+            ".lsp.yml",
+            "models.yml",
+            ".env",
+            "approval-cache.db",
+            "cache/touch-hook",
+        ] {
+            assert!(paths.contains(&agent.join(rel)), "{rel} must be denied");
+        }
+        assert!(
+            Agent::Omp
+                .host_persistence_pin_dirs(&dirs)
+                .contains(&agent.join("cache")),
+            "the dir above cache/touch-hook must be pinned"
+        );
+        // Every other agent has only top-level entries, so nothing to pin.
+        for &other in Agent::ALL.iter().filter(|a| **a != Agent::Omp) {
+            assert!(
+                other
+                    .host_persistence_pin_dirs(&other.config_dirs(home))
+                    .is_empty(),
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn omp_infra_domains_are_its_catalog_only() {
+        assert_eq!(Agent::Omp.infra_domains(), vec!["catalog.stencil.so"]);
+    }
+
+    /// A bun/npm omp install laid out as `<pkg>/dist/cli.js` next to
+    /// `<pkg>/package.json`.
+    fn omp_package(version: &str, name: &str) -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("node_modules/@oh-my-pi/pi-coding-agent");
+        std::fs::create_dir_all(pkg.join("dist")).unwrap();
+        let cli = pkg.join("dist/cli.js");
+        std::fs::write(&cli, "#!/usr/bin/env bun\n").unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            format!("{{\"name\":\"{name}\",\"version\":\"{version}\"}}"),
+        )
+        .unwrap();
+        (tmp, cli)
+    }
+
+    #[test]
+    fn omp_version_gate_refuses_pre_19_and_explains() {
+        let (_t, cli) = omp_package("18.15.0", "@oh-my-pi/pi-coding-agent");
+        let why = omp_version_refusal(&cli).expect("18.x must be refused");
+        assert!(why.contains("18.15.0") && why.contains("19.0.0"), "{why}");
+        assert!(why.contains("~/.omp/run/daemons/"), "{why}");
+        assert!(why.contains("@latest"), "says how to fix it: {why}");
+
+        for ok in ["19.0.0", "19.4.9", "20.1.0"] {
+            let (_t, cli) = omp_package(ok, "@oh-my-pi/pi-coding-agent");
+            assert_eq!(omp_version_refusal(&cli), None, "{ok}");
+        }
+        // Not omp's manifest: nothing read, nothing refused.
+        let (_t, cli) = omp_package("1.0.0", "some-other-package");
+        assert_eq!(omp_package_version(&cli), None);
+        assert_eq!(omp_version_refusal(&cli), None);
+        // A compiled binary or a shell stand-in has no `dist/` parent.
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("omp");
+        std::fs::write(&bare, "").unwrap();
+        assert_eq!(omp_package_version(&bare), None);
+    }
+
+    /// The manifest lives in a tree the sandbox can make writable
+    /// (`~/.bun/install`), so a planted symlink or FIFO must be refused, and
+    /// the FIFO without blocking the launch.
+    #[test]
+    fn omp_version_gate_refuses_planted_symlink_and_fifo() {
+        let (tmp, cli) = omp_package("18.0.0", "@oh-my-pi/pi-coding-agent");
+        let manifest = cli.parent().unwrap().parent().unwrap().join("package.json");
+        let real = tmp.path().join("real.json");
+        std::fs::rename(&manifest, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &manifest).unwrap();
+        assert_eq!(omp_package_version(&cli), None, "symlink must be refused");
+
+        std::fs::remove_file(&manifest).unwrap();
+        crate::untrusted::tests::mkfifo(&manifest);
+        let cli_owned = cli.clone();
+        assert_eq!(
+            crate::untrusted::tests::bounded(move || omp_package_version(&cli_owned)),
+            None,
+            "FIFO must be refused without blocking"
+        );
     }
 
     /// `--agent gemini` / `sandbox.agent = "gemini"` worked until the agent was

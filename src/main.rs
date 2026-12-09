@@ -32,7 +32,7 @@ const LONG_VERSION: &str = match option_env!("CPLT_LONG_VERSION") {
 /// seccomp-BPF, needing kernel 5.13+, or 6.7+ for full network filtering.
 ///
 /// cplt sandboxes GitHub Copilot CLI, OpenCode, Antigravity CLI (`agy`), Pi,
-/// Claude Code, Goose, DeepSeek Harness (`dsh`), and Shell. It auto-detects
+/// oh-my-pi (`omp`), Claude Code, Goose, DeepSeek Harness (`dsh`), and Shell. It auto-detects
 /// Copilot, OpenCode, and Antigravity from PATH (in that order). Other agents
 /// are selected with `--agent <NAME>`, which also overrides the detected agent
 /// at any time.
@@ -115,7 +115,7 @@ struct Cli {
 
     /// Which AI coding agent to sandbox. This flag wins over the sandbox.agent
     /// config key, which wins over auto-detection from PATH.
-    /// Supported: copilot, opencode, antigravity, pi, claude, goose, dsh, shell
+    /// Supported: copilot, opencode, antigravity, pi, omp, claude, goose, dsh, shell
     #[arg(long, value_name = "AGENT")]
     agent: Option<String>,
 
@@ -2250,7 +2250,8 @@ struct ResolvedContext {
     has_local_config: bool,
     home_dir: PathBuf,
     project_dir: PathBuf,
-    /// Pi resolves project-local prompts from its process cwd. Keep this inside
+    /// Pi resolves project-local prompts, and oh-my-pi its `.omp` config, from
+    /// the process cwd. Keep this inside
     /// the sandbox project scope; an explicit project directory still anchors a
     /// caller that invoked cplt from elsewhere.
     launch_dir: PathBuf,
@@ -4497,10 +4498,11 @@ fn resolve_context(cli: &Cli, check_mode: bool) -> anyhow::Result<ResolvedContex
                                OpenCode:    npm i -g opencode-ai\n  \
                                Antigravity: https://antigravity.google/docs/cli-getting-started\n  \
                                Pi:          npm i -g @earendil-works/pi-coding-agent\n  \
+                               oh-my-pi:    bun install -g @oh-my-pi/pi-coding-agent\n  \
                                Claude Code: npm i -g @anthropic-ai/claude-code\n  \
                                goose:       brew install block-goose-cli\n  \
                                DSH:         put the DeepSeek Harness `dsh` launcher in PATH\n\
-                             Or specify explicitly: cplt --agent copilot|opencode|antigravity|agy|pi|claude|goose|dsh|shell"
+                             Or specify explicitly: cplt --agent copilot|opencode|antigravity|agy|pi|omp|claude|goose|dsh|shell"
                         );
                     }
                 }
@@ -4582,7 +4584,8 @@ fn resolve_context(cli: &Cli, check_mode: bool) -> anyhow::Result<ResolvedContex
         }
     }
 
-    let launch_dir = if active_agent == agent::Agent::Pi && invocation_dir.starts_with(&project_dir)
+    let launch_dir = if matches!(active_agent, agent::Agent::Pi | agent::Agent::Omp)
+        && invocation_dir.starts_with(&project_dir)
     {
         invocation_dir
     } else {
@@ -6385,6 +6388,12 @@ fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
     }
 
     warn_shim_target_without_exec(&policy, &agent_bin);
+
+    if active_agent == agent::Agent::Omp
+        && let Some(why) = agent::omp_version_refusal(&agent_bin)
+    {
+        bail!(why);
+    }
 
     cplt::supervisor::checkpoint()?;
     validate_session_summary(&resolved, &policy, &prepared, &home_dir)?;
@@ -11436,7 +11445,7 @@ fn run_doctor(cli: &Cli, verbose: bool, fix: bool) -> ExitCode {
             println!("agent:       none (nothing on PATH, no --agent, no sandbox.agent)");
             findings.push(Finding::blocking(
                 "No supported agent found: cplt will refuse to launch.",
-                "install one (copilot, opencode, antigravity, pi, claude, goose, dsh) or pass \
+                "install one (copilot, opencode, antigravity, pi, omp, claude, goose, dsh) or pass \
                  --agent <name> / set sandbox.agent",
             ));
         }
@@ -17591,6 +17600,7 @@ mod tests {
                 "goose",
                 "dsh",
                 "pi",
+                "omp",
                 "shell",
             ] {
                 let agent: agent::Agent = name.parse().unwrap();
@@ -21338,6 +21348,7 @@ mod tests {
             agent::Agent::Claude,
             agent::Agent::Shell,
             agent::Agent::Pi,
+            agent::Agent::Omp,
             agent::Agent::OpenCode,
         ] {
             let want = (a == agent::Agent::Claude).then_some("CLAUDE_CODE_OAUTH_TOKEN");

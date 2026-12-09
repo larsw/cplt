@@ -992,7 +992,7 @@ The settings below are machine-specific or local CLI preferences, so `.cplt.toml
 
 ### `shell.skip`
 
-Agents the PATH shim sync leaves out, by `--agent` name or command name. It only matters after `cplt --shell-install --shims` (see the README's "PATH shims" section). Adding an agent removes its shim at the next sync; removing it from the list brings the shim back (for `goose` and `pi`, which need a version check, at the next `cplt --shell-install --shims`).
+Agents the PATH shim sync leaves out, by `--agent` name or command name. It only matters after `cplt --shell-install --shims` (see the README's "PATH shims" section). Adding an agent removes its shim at the next sync; removing it from the list brings the shim back (for `goose`, `pi` and `omp`, which need a version check, at the next `cplt --shell-install --shims`).
 
 ```bash
 cplt config set shell.skip goose     # your goose is pressly/goose, not Block's agent
@@ -1291,7 +1291,7 @@ With the key off, saving a tool approval inside cplt fails for that session, and
 
 ## Missing host-persistence directories on Linux (`sandbox.mask_missing_deny_paths`)
 
-On Linux, the agent's host-persistence denies (Copilot's `agents/` and `extensions/`, Pi's `extensions/`, `npm/`, `git/`, `skills/`, Claude's `plugins/`, the shell's fish `conf.d/`, `functions/` and `vendor_*.d/`) are read-only bubblewrap mounts, and bubblewrap cannot mount a path that does not exist. When the directory is missing at launch, the agent can create it, and a later host session loads what it put there. New configs close that:
+On Linux, the agent's host-persistence denies (Copilot's `agents/` and `extensions/`, Pi's `extensions/`, `npm/`, `git/`, `skills/`, oh-my-pi's `extensions/`, `hooks/`, `tools/`, `commands/`, `skills/`, `cache/touch-hook/`, Claude's `plugins/`, the shell's fish `conf.d/`, `functions/` and `vendor_*.d/`) are read-only bubblewrap mounts, and bubblewrap cannot mount a path that does not exist. When the directory is missing at launch, the agent can create it, and a later host session loads what it put there. New configs close that:
 
 ```bash
 cplt config set sandbox.mask_missing_deny_paths true
@@ -1556,7 +1556,7 @@ your own or nav-pilot's settings stay.
 | Copilot | `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` gets the scratch dir's `cplt-instructions/`, which holds a copy at `.github/instructions/cplt-sandbox.instructions.md` |
 | OpenCode (v1 and v2) | `OPENCODE_CONFIG_CONTENT` gets `CPLT_BRIEF.md` added to its `instructions` list |
 | Claude Code | `--append-system-prompt-file` pointing at `CPLT_BRIEF.md` is added to the arguments. Your own `--append-system-prompt` is kept and sent alongside it. Claude Code keeps only one `--append-system-prompt-file`, so if you pass your own, yours is kept and cplt warns that the brief is not loaded. `--system-prompt` is unaffected |
-| Antigravity, Pi, Goose, dsh, shell | **Gap:** not loaded. cplt knows no channel it can extend without rewriting your arguments or files. The agent sees `$CPLT_BRIEF` only if something tells it to read it, for example a line in your own `AGENTS.md` |
+| Antigravity, Pi, oh-my-pi, Goose, dsh, shell | **Gap:** not loaded. cplt knows no channel it can extend without rewriting your arguments or files. The agent sees `$CPLT_BRIEF` only if something tells it to read it, for example a line in your own `AGENTS.md` |
 
 If `deny.env` names the variable, or an existing `OPENCODE_CONFIG_CONTENT` is
 not a JSON object, cplt warns at launch and leaves the variable as it was.
@@ -1853,4 +1853,4 @@ It detects:
 | Gradle registry credentials | `~/.gradle/gradle.properties` mentioning `repository`, `nexus`, or `artifactory` | `allow.read` for that file |
 | npm registry credentials | `~/.npmrc` with a `registry` or `_authToken` line | `allow.read` for that file |
 | Maven repository settings | `~/.m2/settings.xml` with a `<server>`, `<mirror>`, or `<repository>` | `allow.read` for that file |
-| Default agent | `copilot`, `opencode`, `antigravity` (`agy`), `pi`, `claude`, `goose`, `dsh` in PATH | `agent = "..."`, but only when exactly one is found and it is not `copilot` |
+| Default agent | `copilot`, `opencode`, `antigravity` (`agy`), `pi`, `omp`, `claude`, `goose`, `dsh` in PATH | `agent = "..."`, but only when exactly one is found and it is not `copilot` |

@@ -4457,6 +4457,10 @@ fn pin_paths(
     let mut pins = bubblewrap::rename_pin_paths(&write_roots, &git_dirs);
     // The dirs between a broad grant and a protected login or autostart path.
     pins.extend(host_persistence_pin_dirs(config));
+    // The dirs between an agent's writable root and a nested host-persistence
+    // deny (omp's `~/.omp/agent/cache` above `cache/touch-hook`), the Linux
+    // half of the macOS unlink pins. See `Agent::host_persistence_pin_dirs`.
+    pins.extend(config.agent.host_persistence_pin_dirs(config.agent_dirs));
     // The directories between a root and a `core.hooksPath` directory bound
     // in `ro_protect_paths` (`.husky` above `.husky/_`).
     pins.extend(repo_hooks_ancestors(config.repo_hooks_dirs, &write_roots));

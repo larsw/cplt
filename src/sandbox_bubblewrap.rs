@@ -3283,7 +3283,7 @@ mod tests {
         // `PROTECTED_IN_GITDIR` — .git/hooks, .git/info/exclude, .cplt.toml,
         // .agents/plugins, .github/hooks, and the H-11 agent auto-exec paths
         // (.opencode/{plugin,plugins,tool,tools}, opencode.json(c), .claude/settings*.json,
-        // .claude-plugin, .mcp.json, .pi/extensions, .pi/settings.json).
+        // .claude-plugin, .mcp.json, .pi/extensions, .pi/settings.json, .omp).
         // .git/config / .gitmodules must stay writable so legit in-sandbox git
         // config/remote/submodule ops (and their lock files) are not broken —
         // even when those files exist on disk. Only paths that EXIST at launch
@@ -3304,6 +3304,7 @@ mod tests {
         }
         std::fs::create_dir_all(proj.path().join(".claude-plugin")).expect("create claude-plugin");
         std::fs::create_dir_all(proj.path().join(".pi/extensions")).expect("create pi ext");
+        std::fs::create_dir_all(proj.path().join(".omp")).expect("create .omp");
         std::fs::create_dir_all(proj.path().join(".claude")).expect("create .claude");
         for f in [
             ".claude/settings.json",
@@ -3404,6 +3405,7 @@ mod tests {
             ".mcp.json",
             ".pi/extensions",
             ".pi/settings.json",
+            ".omp",
         ] {
             let path = proj.path().join(rel).to_string_lossy().into_owned();
             assert!(

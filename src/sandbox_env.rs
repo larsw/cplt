@@ -29,6 +29,11 @@ const COPILOT_ONLY_VARS: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB
 /// Environment variable prefix that is Copilot-specific.
 const COPILOT_ONLY_PREFIXES: &[&str] = &["COPILOT_"];
 
+/// omp's daemon location overrides (can1357/oh-my-pi `daemon/protocol.ts`).
+/// See the `Agent::Omp` branch of [`build_sandbox_env`].
+const OMP_DAEMON_DIR_VAR: &str = "OMP_DAEMON_DIR";
+const OMP_DAEMON_TCP_VAR: &str = "OMP_DAEMON_TCP";
+
 /// Environment variables hidden from Copilot only (#1029).
 const COPILOT_SUPPRESSED_VARS: &[&str] = &["TMUX", "TMUX_PANE"];
 
@@ -274,6 +279,37 @@ pub fn build_sandbox_env(
         if !user_set {
             env.vars.retain(|(k, _)| k != VAR);
             env.vars.push((VAR.to_string(), "1".to_string()));
+        }
+    }
+
+    // omp (oh-my-pi) runs one daemon per user, in `~/.omp/run/daemon/`, which
+    // spawns any `{application, args, env, cwd}` a client holding its token asks
+    // for. A sandboxed omp talking to a daemon the user started on the host
+    // would be running commands outside the sandbox. The host daemon's dir is
+    // not granted (see `Agent::config_dirs`), and on top of that omp is pointed
+    // at a daemon dir inside the session scratch dir, so it starts its own
+    // daemon there — a child of the sandboxed process, under the same sandbox —
+    // which exits on its own a few seconds after its last client goes
+    // (`DAEMON_IDLE_EXIT_GRACE_MS`). `OMP_DAEMON_TCP` would move the daemon to
+    // a loopback port instead, so an inherited one is dropped too. A value the
+    // user passes explicitly with `--pass-env` wins, like every redirect here.
+    if agent == Agent::Omp {
+        for var in [OMP_DAEMON_DIR_VAR, OMP_DAEMON_TCP_VAR] {
+            if !extra_pass_env.iter().any(|v| v == var) {
+                env.vars.retain(|(k, _)| k != var);
+                if !env.remove.iter().any(|r| r == var) {
+                    env.remove.push(var.to_string());
+                }
+            }
+        }
+        if let Some(scratch) = scratch_dir
+            && !extra_pass_env.iter().any(|v| v == OMP_DAEMON_DIR_VAR)
+        {
+            env.remove.retain(|r| r != OMP_DAEMON_DIR_VAR);
+            env.vars.push((
+                OMP_DAEMON_DIR_VAR.to_string(),
+                scratch.join("omp-daemon").to_string_lossy().into_owned(),
+            ));
         }
     }
 
@@ -1268,6 +1304,58 @@ mod tests {
                 "--require \"/tmp/evil preload.js\" \"--require\" /tmp/other.js --no-warnings"
             ),
             "--no-warnings"
+        );
+    }
+
+    /// omp is pointed at its own daemon dir in the session scratch dir, so it
+    /// never looks for the host's per-user daemon, and an inherited redirect
+    /// (`OMP_DAEMON_DIR` at the host daemon, `OMP_DAEMON_TCP` at its port)
+    /// does not survive `--inherit-env`. An explicit `--pass-env` still wins.
+    #[test]
+    fn omp_daemon_is_redirected_into_scratch() {
+        let get = |env: &SandboxEnv, k: &str| {
+            env.vars
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+        };
+        let scratch = Path::new("/home/u/.cache/cplt/tmp/s1");
+        let parent = vec![
+            ("HOME".to_string(), "/home/u".to_string()),
+            (
+                "OMP_DAEMON_DIR".to_string(),
+                "/home/u/.omp/run/daemon".to_string(),
+            ),
+            ("OMP_DAEMON_TCP".to_string(), "127.0.0.1:7777".to_string()),
+        ];
+        for inherit in [false, true] {
+            let env =
+                build_sandbox_env(&parent, &[], inherit, &[], Some(scratch), None, Agent::Omp);
+            assert_eq!(
+                get(&env, "OMP_DAEMON_DIR").as_deref(),
+                Some("/home/u/.cache/cplt/tmp/s1/omp-daemon"),
+                "inherit={inherit}"
+            );
+            assert!(get(&env, "OMP_DAEMON_TCP").is_none(), "inherit={inherit}");
+            if inherit {
+                assert!(env.remove.iter().any(|r| r == "OMP_DAEMON_TCP"));
+                assert!(!env.remove.iter().any(|r| r == "OMP_DAEMON_DIR"));
+            }
+        }
+        // No scratch dir: nothing to point at, and the inherited host value is
+        // still dropped rather than passed through.
+        let env = build_sandbox_env(&parent, &[], true, &[], None, None, Agent::Omp);
+        assert!(get(&env, "OMP_DAEMON_DIR").is_none());
+        assert!(env.remove.iter().any(|r| r == "OMP_DAEMON_DIR"));
+        // Other agents are untouched.
+        let env = build_sandbox_env(&parent, &[], false, &[], Some(scratch), None, Agent::Pi);
+        assert!(get(&env, "OMP_DAEMON_DIR").is_none());
+        // An explicit --pass-env keeps the user's value.
+        let pass = vec!["OMP_DAEMON_DIR".to_string()];
+        let env = build_sandbox_env(&parent, &pass, false, &[], Some(scratch), None, Agent::Omp);
+        assert_eq!(
+            get(&env, "OMP_DAEMON_DIR").as_deref(),
+            Some("/home/u/.omp/run/daemon")
         );
     }
 

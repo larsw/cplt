@@ -5774,6 +5774,32 @@ pub const PROTECTED_IN_ROOT: &[Protected] = &[
         why: "Pi project settings — packages install and extensions load on trust",
         linux: LinuxCoverage::Bwrap,
     },
+    // oh-my-pi (`omp`) loads `<project>/.omp/` at startup with NO trust gate at
+    // all (README: "Opening a repository loads its project inputs by design";
+    // the extension API's `isProjectTrusted()` returns true). What it runs from
+    // there, read off can1357/oh-my-pi 19.4.9: `extensions/`, `hooks/pre|post/`,
+    // `tools/`, `commands/<name>/index.*` and `modules/` (Python, for its eval
+    // kernel) as code; `config.yml`/`settings.json` (`extensions` paths),
+    // `mcp.json`/`.mcp.json`, six `lsp.*` and six `dap.*` spellings and
+    // `ssh.json` as host processes; `plugins/installed_plugins.json` (found
+    // walking up to the git root) as plugin roots whose hooks, tools and MCP
+    // servers load.
+    //
+    // A SUBTREE, unlike `.pi/`, for two reasons. The list above is two dozen
+    // names in a project that ships weekly, and a name it adds next month would
+    // be an open hole until someone re-read the source. And omp keeps no session
+    // state in the project — sessions, history and caches live in `~/.omp` — so
+    // the one thing it writes here mid-session is the opt-in plan autosave
+    // (`plan.autosave`, best-effort, relocatable with `plan.autosaveDir`). The
+    // cost is authoring omp project config (skills, rules, prompts, commands)
+    // from inside the sandbox; do that outside cplt.
+    Protected {
+        rel: ".omp",
+        tree: true,
+        nested: true,
+        why: "oh-my-pi project dir — extensions, hooks, tools, MCP and LSP load untrusted next session",
+        linux: LinuxCoverage::Bwrap,
+    },
 ];
 
 /// Protected paths relative to a git directory.
@@ -7993,6 +8019,7 @@ mod tests {
                 ".mcp.json",
                 ".pi/extensions",
                 ".pi/settings.json",
+                ".omp",
             ],
             "bubblewrap re-binds these read-only under every writable root"
         );
@@ -8030,7 +8057,7 @@ mod tests {
         );
         assert_eq!(
             nested_alternation(PROTECTED_IN_ROOT),
-            r"\.gitmodules|\.cplt\.toml|\.agents/plugins|\.github/hooks|\.opencode/plugins|\.opencode/plugin|\.opencode/tools|\.opencode/tool|opencode\.json|opencode\.jsonc|\.claude/settings\.json|\.claude/settings\.local\.json|\.claude-plugin|\.mcp\.json|\.pi/extensions|\.pi/settings\.json",
+            r"\.gitmodules|\.cplt\.toml|\.agents/plugins|\.github/hooks|\.opencode/plugins|\.opencode/plugin|\.opencode/tools|\.opencode/tool|opencode\.json|opencode\.jsonc|\.claude/settings\.json|\.claude/settings\.local\.json|\.claude-plugin|\.mcp\.json|\.pi/extensions|\.pi/settings\.json|\.omp",
             "a `.` in a rel path must reach the regex escaped, not as `any char`"
         );
     }

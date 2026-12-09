@@ -1907,6 +1907,67 @@ fn pi_profile_denies_the_project_trust_store() {
     );
 }
 
+/// oh-my-pi's per-user daemon runs any command for a client holding the token
+/// in `~/.omp/run/daemon/`, so a sandboxed omp that can read it escapes. Both
+/// backends must leave the whole `~/.omp` root ungranted — no read rule on it,
+/// none on `run/` — while the grants omp needs stay writable, and the macOS
+/// profile must carry the touch-hook deny and the rename pin above it.
+#[test]
+fn omp_grants_leave_the_host_daemon_unreachable() {
+    let home = std::path::Path::new("/Users/test");
+    let agent_dirs = cplt::agent::Agent::Omp.config_dirs(home);
+    let config = SandboxConfig {
+        agent: cplt::agent::Agent::Omp,
+        agent_dirs: &agent_dirs,
+        existing_home_tool_dirs: Some(&[]),
+        ..base_profile_options()
+    };
+
+    let p = generate_profile(&config, &[]);
+    for forbidden in [
+        "(subpath \"/Users/test/.omp\")",
+        "(literal \"/Users/test/.omp\")",
+        "/Users/test/.omp/run/daemon",
+        "/Users/test/.omp/run\"",
+    ] {
+        assert!(
+            !p.lines()
+                .any(|l| l.starts_with("(allow") && l.contains(forbidden)),
+            "no allow may reach {forbidden}:\n{p}"
+        );
+    }
+    let deny = "(deny file-write* (subpath \"/Users/test/.omp/agent/cache/touch-hook\"))";
+    let last_allow = p.rfind("(allow file-write*").expect("a write allow");
+    let at = p
+        .rfind(deny)
+        .unwrap_or_else(|| panic!("missing {deny}:\n{p}"));
+    assert!(
+        last_allow < at,
+        "the touch-hook deny must outlive every allow"
+    );
+    assert!(
+        p.contains("(deny file-write-unlink (literal \"/Users/test/.omp/agent/cache\"))"),
+        "cache/ must be pinned, or `mv cache cache.old` walks around the deny:\n{p}"
+    );
+
+    let policy = generate_policy(&config);
+    let token = home.join(".omp/run/daemon/token");
+    assert!(
+        !policy.fs_rules.iter().any(|r| token.starts_with(&r.path)),
+        "no Landlock rule may cover the host daemon token"
+    );
+    assert_eq!(
+        cplt::check::writable_tree_over(&policy, home, &home.join(".omp/agent/sessions/s.jsonl")),
+        Some(home.join(".omp/agent")),
+        "omp must still be able to record a session"
+    );
+    assert_eq!(
+        cplt::check::writable_tree_over(&policy, home, &home.join(".omp/natives/v/x.node")),
+        None,
+        "the natives addon is loaded by the host omp and must not be writable"
+    );
+}
+
 /// H-13/H-05: an agent's managed-binary dir must not sit inside a writable
 /// Landlock grant.
 ///

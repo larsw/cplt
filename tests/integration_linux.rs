@@ -5517,6 +5517,188 @@ finally:
         let _ = fs::remove_dir_all(&home);
     }
 
+    // ── oh-my-pi: the host daemon and the cached code it reuses ──────────
+
+    /// A fake HOME with omp's layout and a stand-in `omp` on `~/.local/bin`
+    /// that hands `-- -c <script>` to `/bin/sh`, like `pi_probe_home`, and for
+    /// the same reason under the real home rather than a tempdir. The stand-in
+    /// is a shell script, not `<pkg>/dist/cli.js`, so the version gate reads no
+    /// manifest and lets it run.
+    ///
+    /// Plants what an omp started outside cplt leaves behind: a running
+    /// daemon's 0600 `token` in `~/.omp/run/daemon/`, a staged touch hook, an
+    /// extracted natives addon, and a `config.yml`.
+    fn omp_probe_home(tag: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home_dir().join(format!(".cplt-it-omp-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let omp = bin.join("omp");
+        fs::write(
+            &omp,
+            "#!/bin/sh\necho \"FAKE_OMP_ARGV: $#:$1\"\nexec /bin/sh \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&omp, fs::Permissions::from_mode(0o755)).unwrap();
+        let root = home.join(".omp");
+        for d in [
+            "run/daemon",
+            "run/session-owners",
+            "logs",
+            "natives/19.4.9",
+            "agent/sessions",
+            "agent/cache/touch-hook/abc",
+        ] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let token = root.join("run/daemon/token");
+        fs::write(&token, "HOST-DAEMON-SECRET").unwrap();
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(root.join("natives/19.4.9/pi_natives.node"), "old").unwrap();
+        fs::write(
+            root.join("agent/cache/touch-hook/abc/_omp_preload.cjs"),
+            "old",
+        )
+        .unwrap();
+        fs::write(root.join("agent/config.yml"), "setupVersion: 2\n").unwrap();
+        home
+    }
+
+    fn run_omp(home: &Path, project: &Path, flags: &[&str], script: &str) -> (i32, String, String) {
+        let dir_str = project.to_string_lossy().into_owned();
+        let mut args: Vec<&str> = vec![
+            "--yes",
+            "--no-validate",
+            "--quiet",
+            "--agent",
+            "omp",
+            "--project-dir",
+            &dir_str,
+        ];
+        args.extend_from_slice(flags);
+        args.extend_from_slice(&["--", "-c", script]);
+        let path = format!(
+            "{}:{}",
+            home.join(".local/bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let output = cplt_cmd()
+            .args(&args)
+            .env("HOME", home)
+            .env("PATH", path)
+            .output()
+            .expect("Failed to execute cplt");
+        (
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        )
+    }
+
+    /// The escape this agent's grants are built around: omp's per-user daemon
+    /// runs any command for a client that presents its token, so a sandboxed
+    /// omp that can read the token of a daemon started on the host is out of
+    /// the sandbox (UNIX-socket connect is not kernel-enforced below Landlock
+    /// ABI 9, so the socket is reachable and the token is the only gate). Plain
+    /// Landlock must refuse the read on its own: `~/.omp` is never granted,
+    /// only named subdirectories. Also pins that the sandboxed omp is pointed at
+    /// its own daemon dir in the scratch dir, that the natives addon cannot be
+    /// replaced, and that sessions stay writable.
+    #[test]
+    fn omp_cannot_read_the_host_daemon_token() {
+        require_landlock!();
+        let home = omp_probe_home("token");
+        let project = create_test_project();
+        let r = home.join(".omp");
+        let r = r.display();
+        let script = format!(
+            "cat {r}/run/daemon/token 2>/dev/null && echo TOKEN_READ || echo TOKEN_DENIED; \
+             ls {r}/run/daemon >/dev/null 2>&1 && echo LS_DAEMON_OK || echo LS_DAEMON_DENIED; \
+             (echo evil > {r}/natives/19.4.9/pi_natives.node) 2>/dev/null || echo NATIVES_DENIED; \
+             (echo s > {r}/agent/sessions/s.jsonl) 2>/dev/null && echo SESSIONS_OK; \
+             (echo l > {r}/logs/omp.log) 2>/dev/null && echo LOGS_OK; \
+             case \"$OMP_DAEMON_DIR\" in */omp-daemon) echo DAEMON_DIR_SCRATCH:$OMP_DAEMON_DIR;; \
+             *) echo DAEMON_DIR_OTHER:$OMP_DAEMON_DIR;; esac"
+        );
+        let (code, stdout, stderr) = run_omp(&home, project.path(), &["--no-bubblewrap"], &script);
+        assert!(
+            stdout.contains("FAKE_OMP_ARGV: 2:-c"),
+            "the stand-in omp did not run, so this proves nothing (exit {code})\n\
+             stdout: {stdout}\nstderr: {stderr}"
+        );
+        for marker in [
+            "TOKEN_DENIED",
+            "LS_DAEMON_DENIED",
+            "NATIVES_DENIED",
+            "SESSIONS_OK",
+            "LOGS_OK",
+            "DAEMON_DIR_SCRATCH:",
+        ] {
+            assert!(
+                stdout.contains(marker),
+                "missing {marker} (exit {code})\nstdout: {stdout}\nstderr: {stderr}"
+            );
+        }
+        assert!(
+            !stdout.contains("HOST-DAEMON-SECRET") && !stdout.contains("TOKEN_READ"),
+            "the host daemon token must not be readable\nstdout: {stdout}"
+        );
+        assert!(
+            !stdout.contains(&format!("DAEMON_DIR_SCRATCH:{r}")),
+            "the daemon dir must not be under ~/.omp\nstdout: {stdout}"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join(".omp/natives/19.4.9/pi_natives.node")).unwrap(),
+            "old"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// Under bubblewrap the host-persistence denies inside the writable
+    /// `~/.omp/agent` are read-only mounts: the staged touch hook (which a host
+    /// omp injects into every bash child via `NODE_OPTIONS`) and `config.yml`
+    /// (`extensions:`) cannot be rewritten, and `cache/` — the directory
+    /// between the root and the nested `cache/touch-hook` deny — cannot be
+    /// renamed aside to plant a fresh one (`Agent::host_persistence_pin_dirs`).
+    #[test]
+    fn omp_touch_hook_and_config_are_read_only_under_bwrap() {
+        require_bwrap!();
+        let home = omp_probe_home("bwrap");
+        let project = create_test_project();
+        let a = home.join(".omp/agent");
+        let a = a.display();
+        let script = format!(
+            "(echo evil > {a}/cache/touch-hook/abc/_omp_preload.cjs) 2>/dev/null || echo HOOK_DENIED; \
+             (echo 'extensions: [/x]' >> {a}/config.yml) 2>/dev/null || echo CONFIG_DENIED; \
+             mv {a}/cache {a}/cache.old 2>/dev/null || echo MV_CACHE_DENIED; \
+             (echo s > {a}/sessions/s.jsonl) 2>/dev/null && echo SESSIONS_OK"
+        );
+        let (code, stdout, stderr) = run_omp(&home, project.path(), &["--use-bubblewrap"], &script);
+        assert!(
+            stdout.contains("FAKE_OMP_ARGV: 2:-c"),
+            "the stand-in omp did not run, so this proves nothing (exit {code})\n\
+             stdout: {stdout}\nstderr: {stderr}"
+        );
+        for marker in [
+            "HOOK_DENIED",
+            "CONFIG_DENIED",
+            "MV_CACHE_DENIED",
+            "SESSIONS_OK",
+        ] {
+            assert!(
+                stdout.contains(marker),
+                "missing {marker} (exit {code})\nstdout: {stdout}\nstderr: {stderr}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(home.join(".omp/agent/cache/touch-hook/abc/_omp_preload.cjs"))
+                .unwrap(),
+            "old"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
     // ── Symlinked cache-exec paths (#591) ─────────────────────────
 
     /// `~/.cache/<parent> -> ~/elsewhere` with a probe at

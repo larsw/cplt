@@ -1132,12 +1132,23 @@ fun main() {
 
     #[test]
     fn pi_launches_from_the_nested_invocation_directory() {
+        nested_cwd_launch("pi", ".pi/prompts");
+    }
+
+    /// omp reads its `.omp` config, extensions and MCP files from the process
+    /// cwd only, the same reason Pi needs the nested directory.
+    #[test]
+    fn omp_launches_from_the_nested_invocation_directory() {
+        nested_cwd_launch("omp", ".omp/skills");
+    }
+
+    fn nested_cwd_launch(agent: &str, marker_dir: &str) {
         require_sandbox!();
         let project = TempProject::scaffold_node();
         let nested = project.path().join("packages/app");
-        fs::create_dir_all(nested.join(".pi/prompts")).expect("create nested Pi prompts");
+        fs::create_dir_all(nested.join(marker_dir)).expect("create nested agent config");
         let fake_dir = create_fake_copilot(&project, r#"printf 'RESULT:cwd:%s\n' "$PWD""#);
-        fs::rename(fake_dir.join("copilot"), fake_dir.join("pi")).expect("rename fake Pi");
+        fs::rename(fake_dir.join("copilot"), fake_dir.join(agent)).expect("rename fake agent");
         let path = format!(
             "{}:{}",
             fake_dir.display(),
@@ -1147,17 +1158,17 @@ fun main() {
         let output = cplt_cmd()
             .args(["--yes", "--no-validate", "--quiet"])
             .args(["--project-dir", &project.canonical_path().to_string_lossy()])
-            .args(["--agent", "pi", "--", "--version"])
+            .args(["--agent", agent, "--", "--version"])
             .current_dir(&nested)
             .env("PATH", path)
             .env("CPLT_CONFIG", "/dev/null/nonexistent")
             .output()
-            .expect("cplt should run fake Pi");
+            .expect("cplt should run the fake agent");
         let stdout = String::from_utf8_lossy(&output.stdout);
 
         assert!(
             output.status.success(),
-            "fake Pi should succeed.\nstdout: {stdout}\nstderr: {}",
+            "fake {agent} should succeed.\nstdout: {stdout}\nstderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(
@@ -1165,7 +1176,7 @@ fun main() {
                 "RESULT:cwd:{}",
                 fs::canonicalize(&nested).unwrap().display()
             )),
-            "Pi must see the nested cwd so it discovers .pi/prompts there.\nstdout: {stdout}"
+            "{agent} must see the nested cwd so it discovers {marker_dir} there.\nstdout: {stdout}"
         );
     }
 
