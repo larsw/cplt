@@ -8794,7 +8794,7 @@ fn assemble_sandbox(
         .filter(|d| !opts.inspect_only && !d.is_file)
     {
         if !dir.path.exists() {
-            let _ = std::fs::create_dir_all(&dir.path);
+            let _ = active_agent.precreate_dir(&dir.path);
         }
     }
     // After pre-creation, so a dir we just made resolves too. See #171.

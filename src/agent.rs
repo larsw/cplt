@@ -2423,6 +2423,26 @@ impl Agent {
     /// Linux by self-binding each one so it becomes a mountpoint (`EBUSY` on
     /// rename/rmdir). The directories stay writable; only their names are
     /// fixed. Empty for every agent whose entries are all top-level names.
+    /// Create a missing agent directory before launch.
+    ///
+    /// omp creates everything under `~/.omp` owner-only and refuses to use a
+    /// session-lease directory anyone else can enter ("not a private directory
+    /// owned by this user"), because a lease dir another user could pre-create
+    /// would let them hold or steal a session's lease. A plain
+    /// `create_dir_all` under a umask of 002 made `run/session-owners` 0775, and
+    /// every interactive omp session then died at startup. So omp's directories,
+    /// and any ancestors cplt creates with them, are made 0700, matching what
+    /// omp would have made itself. Other agents keep the umask default.
+    pub fn precreate_dir(&self, path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        if *self == Agent::Omp {
+            b.mode(0o700);
+        }
+        b.create(path)
+    }
+
     pub fn host_persistence_pin_dirs(&self, dirs: &[AgentDir]) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = self
             .host_persistence_roots(dirs)
@@ -6426,6 +6446,26 @@ mod tests {
 
     /// omp's `--resume` takes an optional value and consumes the next token
     /// unless it starts with `-`, so an id must be glued on with `=`.
+    /// omp refuses a session-lease dir with any group or other bit, so a
+    /// directory cplt creates for it must be 0700 whatever the umask, and so
+    /// must the ancestors created with it.
+    #[test]
+    fn omp_precreated_dirs_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(".omp");
+        Agent::Omp
+            .precreate_dir(&root.join("run/session-owners"))
+            .unwrap();
+        for d in [".omp", ".omp/run", ".omp/run/session-owners"] {
+            let mode = std::fs::metadata(tmp.path().join(d))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{d} is {:o}", mode & 0o777);
+        }
+    }
+
     #[test]
     fn omp_session_args() {
         assert_eq!(

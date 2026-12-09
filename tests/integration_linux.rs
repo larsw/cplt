@@ -5544,7 +5544,6 @@ finally:
         let root = home.join(".omp");
         for d in [
             "run/daemon",
-            "run/session-owners",
             "logs",
             "natives/19.4.9",
             "agent/sessions",
@@ -5604,7 +5603,8 @@ finally:
     /// Landlock must refuse the read on its own: `~/.omp` is never granted,
     /// only named subdirectories. Also pins that the sandboxed omp is pointed at
     /// its own daemon dir in the scratch dir, that the natives addon cannot be
-    /// replaced, and that sessions stay writable.
+    /// replaced, that sessions stay writable, and that the session-lease dir
+    /// cplt pre-creates is owner-only, or omp refuses to start a session.
     #[test]
     fn omp_cannot_read_the_host_daemon_token() {
         require_landlock!();
@@ -5618,6 +5618,7 @@ finally:
              (echo evil > {r}/natives/19.4.9/pi_natives.node) 2>/dev/null || echo NATIVES_DENIED; \
              (echo s > {r}/agent/sessions/s.jsonl) 2>/dev/null && echo SESSIONS_OK; \
              (echo l > {r}/logs/omp.log) 2>/dev/null && echo LOGS_OK; \
+             echo OWNERS_MODE:$(stat -c %a {r}/run/session-owners); \
              case \"$OMP_DAEMON_DIR\" in */omp-daemon) echo DAEMON_DIR_SCRATCH:$OMP_DAEMON_DIR;; \
              *) echo DAEMON_DIR_OTHER:$OMP_DAEMON_DIR;; esac"
         );
@@ -5634,6 +5635,9 @@ finally:
             "SESSIONS_OK",
             "LOGS_OK",
             "DAEMON_DIR_SCRATCH:",
+            // Absent before launch, so cplt created it. omp refuses a lease dir
+            // anyone else can enter, and every interactive session died.
+            "OWNERS_MODE:700",
         ] {
             assert!(
                 stdout.contains(marker),
