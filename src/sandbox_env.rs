@@ -33,6 +33,7 @@ const COPILOT_ONLY_PREFIXES: &[&str] = &["COPILOT_"];
 /// See the `Agent::Omp` branch of [`build_sandbox_env`].
 const OMP_DAEMON_DIR_VAR: &str = "OMP_DAEMON_DIR";
 const OMP_DAEMON_TCP_VAR: &str = "OMP_DAEMON_TCP";
+const OMP_SKIP_SETUP_VAR: &str = "OMP_SKIP_SETUP";
 
 /// Environment variables hidden from Copilot only (#1029).
 const COPILOT_SUPPRESSED_VARS: &[&str] = &["TMUX", "TMUX_PANE"];
@@ -310,6 +311,20 @@ pub fn build_sandbox_env(
                 OMP_DAEMON_DIR_VAR.to_string(),
                 scratch.join("omp-daemon").to_string_lossy().into_owned(),
             ));
+        }
+        // omp's first-run setup wizard (shown again whenever an upgrade raises
+        // its setup version) saves each answer to `~/.omp/agent/config.yml`,
+        // which is a host-persistence deny. omp does not catch that failed
+        // save, so the first interactive launch after an upgrade died with an
+        // unhandled EBUSY (bubblewrap) or EPERM (Seatbelt). The wizard cannot
+        // succeed inside cplt, so it is skipped; it runs on the next launch
+        // outside cplt instead. A skipped wizard records nothing, so nothing
+        // else tries to write the file.
+        if !extra_pass_env.iter().any(|v| v == OMP_SKIP_SETUP_VAR) {
+            env.vars.retain(|(k, _)| k != OMP_SKIP_SETUP_VAR);
+            env.remove.retain(|r| r != OMP_SKIP_SETUP_VAR);
+            env.vars
+                .push((OMP_SKIP_SETUP_VAR.to_string(), "1".to_string()));
         }
     }
 
@@ -1305,6 +1320,33 @@ mod tests {
             ),
             "--no-warnings"
         );
+    }
+
+    /// omp's setup wizard can only fail inside cplt (it saves to the denied
+    /// `config.yml`, and omp crashes on that), so it is skipped for omp and only
+    /// omp, unless the user passes their own `OMP_SKIP_SETUP`.
+    #[test]
+    fn omp_setup_wizard_is_skipped() {
+        let get = |env: &SandboxEnv, k: &str| {
+            env.vars
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+        };
+        let parent = vec![
+            ("HOME".to_string(), "/home/u".to_string()),
+            ("OMP_SKIP_SETUP".to_string(), "0".to_string()),
+        ];
+        for inherit in [false, true] {
+            let env = build_sandbox_env(&parent, &[], inherit, &[], None, None, Agent::Omp);
+            assert_eq!(get(&env, "OMP_SKIP_SETUP").as_deref(), Some("1"));
+            assert!(!env.remove.iter().any(|r| r == "OMP_SKIP_SETUP"));
+        }
+        let env = build_sandbox_env(&parent, &[], false, &[], None, None, Agent::Pi);
+        assert!(get(&env, "OMP_SKIP_SETUP").is_none());
+        let pass = vec!["OMP_SKIP_SETUP".to_string()];
+        let env = build_sandbox_env(&parent, &pass, false, &[], None, None, Agent::Omp);
+        assert_eq!(get(&env, "OMP_SKIP_SETUP").as_deref(), Some("0"));
     }
 
     /// omp is pointed at its own daemon dir in the session scratch dir, so it
